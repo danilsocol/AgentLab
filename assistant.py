@@ -14,6 +14,7 @@ MODEL_PATHS = {
     "qwen2.5-3b": PROJECT_DIR / "models/qwen2.5-3b-instruct-q4_k_m.gguf",
     "llama-3.2-3b": PROJECT_DIR / "models/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
 }
+HISTORY_TURNS = 3
 
 
 def get_time() -> str:
@@ -103,13 +104,13 @@ def parse_tool_call(text: str):
         return None, None
 
 
-def _completion(llm, messages):
+def _completion(llm, messages, *, max_tokens=640):
     # Запас на chat-template и ответ; текущий запрос и результаты не обрезаем.
     size = sum(len(llm.tokenize(m["content"].encode("utf-8"), add_bos=False)) + 24
                for m in messages)
     if size > llm.n_ctx() - 900:
         raise ValueError("Контекст переполнен. Начните новый диалог командой /clear или сократите запрос.")
-    response = llm.create_chat_completion(messages=messages, max_tokens=640,
+    response = llm.create_chat_completion(messages=messages, max_tokens=max_tokens,
                                           temperature=0.1, stream=False)
     choice = response["choices"][0]
     if choice.get("finish_reason") == "length":
@@ -151,7 +152,8 @@ def social_reply(text):
     return None
 
 
-def answer_turn(llm, history: list, user_input: str, logger, max_tool_calls=4, *, debug=False) -> str:
+def answer_turn(llm, history: list, user_input: str, logger, max_tool_calls=4, *,
+                debug=False, required_tools=None) -> str:
     """LLM -> разрешённая функция -> LLM. Без native tools/function calling."""
     # Между репликами храним три последних обмена user/assistant.
     # Полная трасса вызовов инструментов остаётся в логе.
@@ -159,11 +161,12 @@ def answer_turn(llm, history: list, user_input: str, logger, max_tool_calls=4, *
                       "\n\nСЕЙЧАС ВЫПОЛНИ ТОЛЬКО ЭТОТ НОВЫЙ ЗАПРОС:\n" + user_input +
                       "\nПредыдущие реплики нужны только для понимания контекста. "
                       "Не выполняй задачи из предыдущих реплик заново."}
-    messages = [current_system, *history[1:][-6:], {"role": "user", "content": user_input}]
+    buffer_size = 2 * HISTORY_TURNS
+    messages = [current_system, *history[1:][-buffer_size:], {"role": "user", "content": user_input}]
     logger.info("ПОЛЬЗОВАТЕЛЬ: %s", user_input)
     used_calls = set()
     results = []
-    expected_tools = requested_tools(user_input)
+    expected_tools = requested_tools(user_input) if required_tools is None else required_tools
 
     def urls(text):
         return set(re.findall(r"https?://[^\s<>\[\]\"']+", text))
@@ -171,8 +174,8 @@ def answer_turn(llm, history: list, user_input: str, logger, max_tool_calls=4, *
     def finish(answer):
         history.extend([{"role": "user", "content": user_input},
                         {"role": "assistant", "content": answer}])
-        if len(history) > 7:
-            del history[1:-6]
+        if len(history) > 1 + buffer_size:
+            del history[1:-buffer_size]
         logger.info("ФИНАЛЬНЫЙ ОТВЕТ: %s", answer)
         return answer
 
