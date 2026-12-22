@@ -1,0 +1,2 @@
+-r ../homework_2/requirements.txt
+langgraph==1.3.5
